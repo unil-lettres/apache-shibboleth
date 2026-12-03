@@ -2,7 +2,6 @@ FROM debian:trixie-slim
 
 ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
-ENV SHIBBOLETH_VERSION=3.4
 
 ARG TZ=Europe/Zurich
 ENV TZ=${TZ}
@@ -48,15 +47,29 @@ RUN { \
     } > /etc/apache2/conf-available/remoteip.conf; \
     a2enconf remoteip
 
-# Generate Shibboleth configuration files from SWITCH
-RUN curl --output /etc/shibboleth/shibboleth2.xml \
-    "https://help.switch.ch/aai/docs/shibboleth/SWITCH/$SHIBBOLETH_VERSION/sp/deployment/download/customize.php/shibboleth2.xml?osType=nonwindows&hostname=__HOSTNAME__&targetURL=__TARGET_URL__&keyPath=%2Fvar%2Flib%2Fshibboleth%2Fsp-key.pem&certPath=%2Fvar%2Flib%2Fshibboleth%2Fsp-cert.pem&federation=SWITCHaai&supportEmail=__CONTACT__&wayfURL=https%3A%2F%2Fwayf.switch.ch%2FSWITCHaai%2FWAYF&metadataURL=http%3A%2F%2Fmetadata.aai.switch.ch%2Fmetadata.switchaai%2Bidp.xml&metadataFile=metadata.switchaai%2Bidp.xml&eduIDEntityID=https%3A%2F%2Feduid.ch%2Fidp%2Fshibboleth&hide=windows-only,metadataattributespart1,metadataattributespart2,eduid-only,interfederation,"
-
-RUN curl --output /etc/shibboleth/attribute-map.xml \
-    "https://help.switch.ch/aai/docs/shibboleth/SWITCH/$SHIBBOLETH_VERSION/sp/deployment/download/customize.php/attribute-map.xml?osType=nonwindows&hide=eduid-only,"
-
-RUN curl --output /etc/shibboleth/attribute-policy.xml \
-    "https://help.switch.ch/aai/docs/shibboleth/SWITCH/$SHIBBOLETH_VERSION/sp/deployment/download/customize.php/attribute-policy.xml?osType=nonwindows&hide="
+# SWITCH publishes configuration files per major.minor Shibboleth SP release.
+RUN set -eu; \
+    package_version=$(dpkg-query -W -f='${source:Version}' shibboleth-sp-utils); \
+    switch_version=$(printf '%s\n' "$package_version" | sed -nE 's/^([0-9]+:)?([0-9]+\.[0-9]+)([.+~-].*)?$/\2/p'); \
+    if [ -z "$switch_version" ]; then \
+        echo "Cannot determine the SWITCH template version from shibboleth-sp-utils version '$package_version'" >&2; \
+        exit 1; \
+    fi; \
+    echo "Downloading SWITCH templates for Shibboleth SP $switch_version (installed package source version: $package_version)"; \
+    switch_config_url="https://help.switch.ch/aai/docs/shibboleth/SWITCH/$switch_version/sp/deployment/download/customize.php"; \
+    curl --fail --silent --show-error --output /etc/shibboleth/shibboleth2.xml \
+        "$switch_config_url/shibboleth2.xml?osType=nonwindows&hostname=__HOSTNAME__&targetURL=__TARGET_URL__&keyPath=%2Fvar%2Flib%2Fshibboleth%2Fsp-key.pem&certPath=%2Fvar%2Flib%2Fshibboleth%2Fsp-cert.pem&federation=SWITCHaai&supportEmail=__CONTACT__&wayfURL=https%3A%2F%2Fwayf.switch.ch%2FSWITCHaai%2FWAYF&metadataURL=http%3A%2F%2Fmetadata.aai.switch.ch%2Fmetadata.switchaai%2Bidp.xml&metadataFile=metadata.switchaai%2Bidp.xml&eduIDEntityID=https%3A%2F%2Feduid.ch%2Fidp%2Fshibboleth&hide=windows-only,metadataattributespart1,metadataattributespart2,eduid-only,interfederation,"; \
+    curl --fail --silent --show-error --output /etc/shibboleth/attribute-map.xml \
+        "$switch_config_url/attribute-map.xml?osType=nonwindows&hide=eduid-only,"; \
+    curl --fail --silent --show-error --output /etc/shibboleth/attribute-policy.xml \
+        "$switch_config_url/attribute-policy.xml?osType=nonwindows&hide="; \
+    # Reject HTML error pages returned with HTTP 200.
+    if ! grep -Eq '^[[:space:]]*<SPConfig([[:space:]>]|$)' /etc/shibboleth/shibboleth2.xml \
+        || ! grep -Eq '^[[:space:]]*<Attributes([[:space:]>]|$)' /etc/shibboleth/attribute-map.xml \
+        || ! grep -Eq '^[[:space:]]*<AttributeFilterPolicyGroup([[:space:]>]|$)' /etc/shibboleth/attribute-policy.xml; then \
+        echo "Unexpected content in SWITCH configuration for Shibboleth SP $switch_version" >&2; \
+        exit 1; \
+    fi
 
 RUN curl --output /etc/shibboleth/SWITCHaaiRootCA.crt.pem \
     https://ca.aai.switch.ch/SWITCHaaiRootCA.crt.pem
